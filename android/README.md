@@ -28,7 +28,12 @@ entsteht bewusst kein als erfolgreich gekennzeichnetes APK-Artefakt.
 Unter **Einstellungen** (Zahnrad in der Bibliothek):
 
 - **Halte mich aktuell** ist zunächst ausgeschaltet. Nach dem Aktivieren prüft WorkManager
-  ungefähr stündlich auf neue Kapitel, auch wenn die App geschlossen ist. Android kann Prüfungen verzögern.
+  ungefähr stündlich auf neue Kapitel, auch wenn die App geschlossen ist. Das Öffnen der App behält den vorhandenen Zeitplan bei.
+  Seit 1.1.1 laufen automatische Downloads als normale Hintergrundaufträge ohne Start eines Vordergrunddienstes.
+  Wird das Zeitbudget erreicht, wird beim nächsten Versuch weitergeladen; fertige Kapitel bleiben erhalten.
+  Unter Einstellungen steht die letzte tatsächlich ausgeführte Prüfung mit Ergebnis. Android und Samsung können
+  Hintergrundaufgaben verzögern oder blockieren (z. B. bei eingeschränkter Akkunutzung oder im tiefen Standby).
+  Die App-Akkueinstellungen sind von dort erreichbar. Nach „Stopp erzwingen“ muss die App erneut geöffnet werden.
 - Ohne erkennbare Kapitel lädt der erste Lauf nur das neueste Kapitel. Andernfalls werden alle Kapitel
   nach der höchsten vorhandenen Kapitelnummer geladen. Bereits heruntergeladene Kapitelnummern werden
   zusätzlich dauerhaft gemerkt: später gelöschte Kapitel werden nicht automatisch wiederhergestellt.

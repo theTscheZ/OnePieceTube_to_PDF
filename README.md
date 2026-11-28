@@ -39,8 +39,8 @@ deren Ausführungszeit iOS bestimmt.
 
 ## Entwicklung
 
-Entwicklungsstand: **1.1.0**. Die neuen Funktionen werden mit dieser Version verfügbar;
-der Download oben verweist bis zur nächsten Veröffentlichung auf den bestehenden Release 1.0.6.
+Android-Entwicklungsstand: **1.1.1** – automatische Hintergrund-Downloads korrigiert.
+Der Download oben verweist bis zur nächsten Veröffentlichung auf den bestehenden Release 1.1.0.
 
 Dieser Branch `codex/android-manga-reader` enthält die mobilen Apps. Das separate Python-CLI
 wird auf [`main`](https://github.com/theTscheZ/OnePieceTube_to_PDF/tree/main) gepflegt.

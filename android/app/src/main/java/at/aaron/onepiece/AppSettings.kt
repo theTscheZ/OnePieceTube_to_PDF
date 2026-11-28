@@ -1,6 +1,13 @@
 package at.aaron.onepiece
 
 import android.content.Context
+import android.content.Intent
+import android.app.ActivityManager
+import android.os.Build
+import android.os.PowerManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -45,6 +52,13 @@ class AppSettings(context: Context) {
     var downloadedThrough: Int
         get() = prefs.getInt("downloadedThrough", 0)
         private set(value) { prefs.edit().putInt("downloadedThrough", value).commit() }
+    val lastCheckAt: Long get() = prefs.getLong("lastCheckAt", 0)
+    val lastCheckResult: String get() = prefs.getString("lastCheckResult", "") ?: ""
+    val automaticDownloadResult: String get() = prefs.getString("automaticDownloadResult", "") ?: ""
+    fun recordCheck(result: String) {
+        prefs.edit().putLong("lastCheckAt", System.currentTimeMillis()).putString("lastCheckResult", result).apply()
+    }
+    fun recordAutomaticDownload(result: String) { prefs.edit().putString("automaticDownloadResult", result).apply() }
     fun rememberDownloaded(chapter: Int) = synchronized(Library.LOCK) {
         if (chapter > downloadedThrough) downloadedThrough = chapter
     }
@@ -81,6 +95,33 @@ internal fun SettingsScreen(settings: AppSettings, onClose: () -> Unit,
     var enabled by remember { mutableStateOf(settings.keepCurrent) }
     var wifi by remember { mutableStateOf(settings.wifiOnly) }
     var accent by remember { mutableStateOf(settings.accent) }
+    val context = LocalContext.current
+    var checkAt by remember { mutableLongStateOf(settings.lastCheckAt) }
+    var checkResult by remember { mutableStateOf(settings.lastCheckResult) }
+    var downloadResult by remember { mutableStateOf(settings.automaticDownloadResult) }
+    DisposableEffect(settings) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key in setOf("lastCheckAt", "lastCheckResult", "automaticDownloadResult")) {
+                checkAt = settings.lastCheckAt; checkResult = settings.lastCheckResult; downloadResult = settings.automaticDownloadResult
+            }
+        }
+        settings.prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { settings.prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var restricted by remember { mutableStateOf(false) }
+    var optimized by remember { mutableStateOf(false) }
+    DisposableEffect(owner) {
+        fun refresh() {
+            restricted = Build.VERSION.SDK_INT >= 28 && context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
+            optimized = !context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+        }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refresh()
+        }
+        refresh(); owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
     BackHandler(onBack = onClose)
     Scaffold(topBar = { TopAppBar(title = { Text("Einstellungen") }, actions = {
         IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Einstellungen schließen") }
@@ -100,6 +141,26 @@ internal fun SettingsScreen(settings: AppSettings, onClose: () -> Unit,
                 }
                 Text("Prüft ungefähr stündlich. Android kann die Prüfung verzögern. Bereits geladene und später gelöschte Kapitel werden nicht erneut geladen.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (enabled) {
+                    val date = if (checkAt == 0L) "Noch keine Prüfung" else
+                        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(checkAt))
+                    Card {
+                        Column(Modifier.fillMaxWidth().padding(Space.medium), verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
+                            Text("Letzte Prüfung", style = MaterialTheme.typography.labelLarge)
+                            Text(date, style = MaterialTheme.typography.bodyMedium)
+                            if (checkResult.isNotEmpty()) Text(checkResult, style = MaterialTheme.typography.bodySmall)
+                            if (downloadResult.isNotEmpty()) Text(downloadResult, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (restricted || optimized) {
+                        Text(if (restricted) "Android beschränkt die Hintergrundaktivität dieser App." else
+                            "Der Energiesparmodus kann Hintergrundprüfungen verzögern. Für regelmäßigere Prüfungen kannst du die Akkueinstellungen der App anpassen.",
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                        }) { Text("App-Akkueinstellungen öffnen") }
+                    }
+                }
                 if (enabled && !notificationsAllowed) {
                     Text("Benachrichtigungen sind ausgeschaltet. Automatische Downloads funktionieren trotzdem.",
                         style = MaterialTheme.typography.bodySmall)

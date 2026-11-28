@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import kotlinx.coroutines.CancellationException
@@ -20,10 +21,13 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+class DownloadWorker internal constructor(context: Context, params: WorkerParameters,
+    private val client: OkHttpClient) : CoroutineWorker(context, params) {
+    constructor(context: Context, params: WorkerParameters) : this(context, params,
+        OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build())
     private val automatic get() = inputData.getString("mode") == "auto"
     private val settings = AppSettings(context)
-    private val client = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
+    private var startedAt = 0L
     private fun request(url: String) = client.newCall(Request.Builder().url(url)
         .header("User-Agent", "Mozilla/5.0 (Android) OnePieceTubeReader/1.0")
         .header("Referer", ChapterSource.BASE + "/").build())
@@ -31,11 +35,19 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (!it.isSuccessful) throw IOException("Website antwortet mit HTTP ${it.code}")
         it.body?.string() ?: throw IOException("Leere Antwort")
     }
-    private fun checkStopped() { if (isStopped || (automatic && !settings.keepCurrent)) throw InterruptedException("Download abgebrochen") }
+    private fun checkStopped() {
+        if (isStopped || (automatic && !settings.keepCurrent)) throw InterruptedException("Download abgebrochen")
+        // Ordinary WorkManager jobs have a finite runtime; leave room for cleanup and retry.
+        if (automatic && SystemClock.elapsedRealtime() - startedAt >= TimeUnit.MINUTES.toMillis(8)) {
+            throw IOException("Download wird im nächsten Hintergrundlauf fortgesetzt")
+        }
+    }
     private suspend fun status(text: String, done: Int, total: Int) {
         checkStopped()
         setProgress(workDataOf("message" to text, "done" to done, "total" to total))
-        setForeground(notification(text, done, total))
+        // Starting a foreground service from a scheduled background job is restricted on modern Android.
+        // Automatic work stays an ordinary worker; only manually requested downloads use foreground progress.
+        if (!automatic) setForeground(notification(text, done, total))
     }
     private fun notification(text: String, done: Int, total: Int): ForegroundInfo {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
@@ -51,6 +63,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val library = Library(applicationContext)
         var completed = 0
+        startedAt = SystemClock.elapsedRealtime()
         try {
             status("Kapitel werden ermittelt …", 0, 0)
             val mode = inputData.getString("mode") ?: "single"
@@ -131,6 +144,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     if (automatic) {
                         settings.rememberDownloaded(chapter)
                         if (saved) AutoUpdates.notifyDownloaded(applicationContext, chapter, target.name)
+                        settings.recordAutomaticDownload("Kapitel $chapter gespeichert")
                     }
                 } finally { temporary.delete() }
                 completed++
@@ -140,8 +154,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (automatic && settings.keepCurrent) Result.retry()
-            else Result.failure(workDataOf("message" to "${e.message ?: "Download fehlgeschlagen"} · $completed Kapitel fertig"))
+            if (automatic && settings.keepCurrent) {
+                settings.recordAutomaticDownload("${e.message ?: "Download fehlgeschlagen"} · Erneuter Versuch folgt")
+                Result.retry()
+            } else Result.failure(workDataOf("message" to "${e.message ?: "Download fehlgeschlagen"} · $completed Kapitel fertig"))
         } finally { client.dispatcher.cancelAll() }
     }
     override suspend fun getForegroundInfo() = notification("Download wird gestartet …", 0, 0)

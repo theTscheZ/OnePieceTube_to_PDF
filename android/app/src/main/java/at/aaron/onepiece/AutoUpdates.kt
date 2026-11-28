@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
 import androidx.work.*
 import kotlinx.coroutines.CancellationException
@@ -32,7 +34,7 @@ internal object AutoUpdates {
         return if (first <= latest) first.toInt()..latest else null
     }
 
-    fun schedule(context: Context) {
+    fun schedule(context: Context, updateExisting: Boolean = true) {
         val settings = AppSettings(context)
         val manager = WorkManager.getInstance(context)
         if (!settings.keepCurrent) {
@@ -42,15 +44,21 @@ internal object AutoUpdates {
         }
         val request = PeriodicWorkRequestBuilder<AutoCheckWorker>(1, TimeUnit.HOURS)
             .setConstraints(constraints(settings.wifiOnly)).build()
-        manager.enqueueUniquePeriodicWork(CHECK, ExistingPeriodicWorkPolicy.UPDATE, request)
+        manager.enqueueUniquePeriodicWork(CHECK, if (updateExisting) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
     fun constraints(wifiOnly: Boolean) = Constraints.Builder()
         .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
         .setRequiresStorageNotLow(true).build()
 
+    fun notificationsAllowed(context: Context): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        return NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            manager.getNotificationChannel("new-chapters")?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     fun notifyDownloaded(context: Context, chapter: Int, fileName: String) {
-        if (!AppSettings(context).keepCurrent) return
+        if (!AppSettings(context).keepCurrent || !notificationsAllowed(context)) return
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -62,18 +70,21 @@ internal object AutoUpdates {
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Neues Kapitel $chapter").setContentText("Heruntergeladen · Jetzt lesen")
             .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true)
-            .setGroup("new-chapters").build()
+            .build()
         // An Android/user permission change between the check and delivery is harmless.
         try { manager.notify(chapter, note) } catch (_: SecurityException) { }
     }
 }
 
 /** Only checks metadata; actual downloads share the manual queue so they never overlap. */
-class AutoCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+class AutoCheckWorker internal constructor(context: Context, params: WorkerParameters,
+    private val client: OkHttpClient) : CoroutineWorker(context, params) {
+    constructor(context: Context, params: WorkerParameters) : this(context, params,
+        OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build())
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val settings = AppSettings(applicationContext)
         if (!settings.keepCurrent) return@withContext Result.success()
-        val client = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
+        settings.recordCheck("Suche läuft …")
         try {
             val request = Request.Builder().url("${ChapterSource.BASE}/manga/kapitel/420/1")
                 .header("User-Agent", "Mozilla/5.0 (Android) OnePieceTubeReader/1.1")
@@ -84,16 +95,21 @@ class AutoCheckWorker(context: Context, params: WorkerParameters) : CoroutineWor
             }
             val library = Library(applicationContext)
             val chapters = AutoUpdates.chapters(latest, library.files().map { it.name }, settings.downloadedThrough)
-                ?: return@withContext Result.success()
+            if (chapters == null) {
+                settings.recordCheck("Aktuell · Kapitel $latest")
+                return@withContext Result.success()
+            }
             if (!settings.keepCurrent || isStopped) return@withContext Result.success()
             val work = OneTimeWorkRequestBuilder<DownloadWorker>()
                 .setInputData(workDataOf("mode" to "auto", "start" to chapters.first, "end" to chapters.last))
                 .setConstraints(AutoUpdates.constraints(settings.wifiOnly)).addTag(AutoUpdates.TAG)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES).build()
-            WorkManager.getInstance(applicationContext).enqueueUniqueWork(AutoUpdates.DOWNLOAD, ExistingWorkPolicy.KEEP, work)
+            // Wait until WorkManager commits the request; it can run in a fresh process without an Activity.
+            WorkManager.getInstance(applicationContext).enqueueUniqueWork(AutoUpdates.DOWNLOAD, ExistingWorkPolicy.KEEP, work).result.await()
+            settings.recordCheck("Neuestes Kapitel $latest · Download eingeplant")
             Result.success()
         } catch (e: CancellationException) { throw e
-        } catch (_: Exception) { Result.retry()
+        } catch (e: Exception) { settings.recordCheck("Prüfung fehlgeschlagen · ${e.message ?: "Erneuter Versuch folgt"}"); Result.retry()
         } finally { client.dispatcher.cancelAll() }
     }
 }

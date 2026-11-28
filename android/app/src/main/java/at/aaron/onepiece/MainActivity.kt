@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
         notificationChapter = intent.getStringExtra(AutoUpdates.OPEN_CHAPTER)
         intent.removeExtra(AutoUpdates.OPEN_CHAPTER)
         val settings = AppSettings(this)
-        AutoUpdates.schedule(this)
+        AutoUpdates.schedule(this, updateExisting = false)
         setContent { ReaderTheme(settings) { ReaderApp(this, settings) } }
     }
 }
@@ -101,9 +101,9 @@ private fun ReaderApp(activity: MainActivity, settings: AppSettings) {
     var libraryRevision by remember { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var notificationsAllowed by remember { mutableStateOf(androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    var notificationsAllowed by remember { mutableStateOf(AutoUpdates.notificationsAllowed(context)) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        notificationsAllowed = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        notificationsAllowed = AutoUpdates.notificationsAllowed(context)
     }
     fun requestNotifications() {
         if (Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(context,
@@ -153,7 +153,7 @@ private fun ReaderApp(activity: MainActivity, settings: AppSettings) {
             snack.showSnackbar(text, withDismissAction = true, duration = SnackbarDuration.Short)
         }
     }
-    fun refresh() { files = library.files(); libraryRevision++; notificationsAllowed = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    fun refresh() { files = library.files(); libraryRevision++; notificationsAllowed = AutoUpdates.notificationsAllowed(context) }
     fun message(text: String) { scope.launch {
         snack.currentSnackbarData?.dismiss()
         snack.showSnackbar(text, withDismissAction = true, duration = SnackbarDuration.Short)
@@ -313,7 +313,7 @@ private fun ReaderApp(activity: MainActivity, settings: AppSettings) {
                         Column(Modifier.weight(1f)) {
                             val status = when (info.state) {
                                 WorkInfo.State.CANCELLED -> "Download abgebrochen"
-                                WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "Wartet auf Internet …"
+                                WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> if (AutoUpdates.TAG in info.tags) "Automatischer Download wartet auf Hintergrundfreigabe …" else "Wartet auf Internet …"
                                 WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED -> info.outputData.getString("message") ?: "Download beendet"
                                 else -> info.progress.getString("message") ?: "Download startet …"
                             }
